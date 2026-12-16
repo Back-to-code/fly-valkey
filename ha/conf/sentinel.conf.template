@@ -1,0 +1,50 @@
+# fly-valkey-ha sentinel.conf — rendered by entrypoint.sh via envsubst.
+
+# Dual-stack listener — same Fly 6PN IPv6 reason as the data plane.
+# Without `::`, sibling apps querying sentinel via <app>.internal:26379
+# get connection refused (AAAA record → IPv6 socket → no listener).
+bind 0.0.0.0 ::
+port 26379
+dir /data
+
+# Client + inter-sentinel auth via ACL (Valkey 8). Replaces the old
+# requirepass-only model, under which any holder of the sentinel password
+# (every consumer) could issue SENTINEL FAILOVER / RESET. Consumers now
+# authenticate as the restricted `default` user (discovery only); failover
+# and reset live behind `sentinel-admin`. Users + passwords are rendered to
+# /data/sentinel-users.acl by entrypoint.sh — see conf/sentinel-users.acl.template.
+# (aclfile + requirepass are mutually exclusive, so requirepass is gone.)
+aclfile /data/sentinel-users.acl
+
+# Sentinel-to-sentinel auth on the bus runs as the privileged sentinel-admin
+# user. The same user backs the drain handler's SENTINEL FAILOVER and operator
+# break-glass; consumers (the default user) cannot reach those commands.
+sentinel sentinel-user sentinel-admin
+sentinel sentinel-pass ${VALKEY_ADMIN_PASSWORD}
+
+# Primary discovery cluster. Sentinel authenticates to the monitored
+# primary as the `admin` Valkey user — needs REPLCONF, PSYNC, etc.
+# which live in @admin / @dangerous. PRIMARY_ADDR is a raw 6PN IP — see
+# entrypoint.sh header for why hostnames are NOT used (Fly DNS drops a
+# stopped machine's records exactly when sentinel must detect it as
+# down; a hostname-registered primary stalled failover >30s in
+# resolution retries vs ~8s for an IP-registered one).
+sentinel monitor mymaster ${PRIMARY_ADDR} 6379 2
+sentinel auth-user mymaster admin
+sentinel auth-pass mymaster ${VALKEY_ADMIN_PASSWORD}
+sentinel down-after-milliseconds mymaster 5000
+# 10s, not the conservative default: governs failover retry backoff
+# (sentinel refuses a new failover for 2× this after any attempt) and
+# slave-reconfig pacing. Our datasets are cache-sized — resync is fast —
+# and a 60s anti-flap window makes back-to-back failovers (deploys,
+# tests) needlessly slow to recover.
+sentinel failover-timeout mymaster 10000
+sentinel parallel-syncs mymaster 1
+
+# Announce by IP (default — no announce-hostnames). resolve-hostnames
+# stays on so a mixed cluster mid-rolling-deploy (an old
+# announce-hostnames image still running) keeps gossiping with us.
+sentinel resolve-hostnames yes
+
+# Hardening — prevent rogue scripts triggering CONFIG REWRITE
+sentinel deny-scripts-reconfig yes

@@ -1,0 +1,25 @@
+# Rendered at container start by entrypoint.sh via envsubst.
+#
+# Three-tier ACL:
+#   default user      — disabled. Forces all clients to authenticate as a
+#                       named user. No well-known username to brute against.
+#   admin             — full access. Replication, sentinel, drain handler,
+#                       break-glass operator use. Password lives in Fly
+#                       secret VALKEY_ADMIN_PASSWORD, never embedded in
+#                       consuming apps.
+#   <consumer-name>   — one per consuming service. Scoped to ~<name>:* keys
+#                       and &<name>:* channels. +@all -@dangerous keeps
+#                       cluster-wiping commands (FLUSHALL, KEYS, DEBUG)
+#                       out of reach, +@scripting kept for Lua atomicity.
+#                       Password lives in Fly secret SVC_<UPPER>_PASSWORD.
+#
+# Re-rendered fresh at each container start from the CONSUMERS env (set in
+# fly.toml [env] — the single source of truth). Adding or removing a
+# consumer means editing CONSUMERS and its secret, then a rolling
+# redeploy; there is no live `ACL SETUSER`/`ACL LOAD` path.
+
+user default off
+
+user admin on ~* &* +@all >${VALKEY_ADMIN_PASSWORD}
+
+${CONSUMER_ACL_BLOCK}

@@ -1,0 +1,100 @@
+# Single-node Valkey config, rendered by entrypoint.sh via envsubst.
+# Multi-tenant safety; eviction policy is per app (cache or session-safe).
+#
+# Everything tier-dependent is rendered by entrypoint.sh from fly.toml [env]
+# (maxmemory, eviction policy, io-threads, defrag budget, save rules). Comments
+# are envsubst'd too, so never write placeholder syntax in prose.
+
+# Network — dual-stack listener. Fly 6PN is IPv6-only, so binding
+# 0.0.0.0 (IPv4) alone makes the server unreachable from sibling apps:
+# they resolve <app>.internal → fdaa::... AAAA record → connect to
+# IPv6:6379 → connection refused. `::` covers all IPv6 interfaces.
+bind 0.0.0.0 ::
+port 6379
+protected-mode no
+tcp-backlog 511
+tcp-keepalive 60
+timeout 0
+
+# maxmemory and the eviction policy come from MAXMEMORY and MAXMEMORY_POLICY
+# in fly.toml [env] (defaults 768mb, allkeys-lru).
+maxmemory ${MAXMEMORY}
+maxmemory-policy ${MAXMEMORY_POLICY}
+
+# Persistence — rendered from SAVE_POLICY env (none | rdb; default none).
+#   none → save ""                        no periodic BGSAVE, and no SIGTERM
+#                                         save either; the entrypoint also
+#                                         deletes any dump.rdb left on the
+#                                         volume by an earlier rdb deploy, so
+#                                         the dataset really does not survive
+#                                         a restart (an undeleted snapshot
+#                                         would be reloaded at every boot)
+#   rdb  → save 900 1 / 300 10 / 60 10000 periodic snapshots for a warm
+#                                         working set across restarts
+# A cache rebuilds from its source of record, and the fork+serialize of a
+# BGSAVE stalls the main thread for tens of seconds on a shared-cpu-1x
+# machine, so persistence here is explicit opt-in. AOF is never used —
+# write-amplification isn't worth it for a cache.
+${SAVE_DIRECTIVES}
+rdbcompression yes
+rdbchecksum yes
+dir /data
+dbfilename dump.rdb
+appendonly no
+
+# Cache semantics: a snapshot failure should NOT refuse new writes.
+# The default `yes` protects data-of-record use cases; here we'd
+# rather keep serving the cache than block the apps over a transient
+# disk hiccup.
+stop-writes-on-bgsave-error no
+
+# Active memory defragmentation — long-running cache with LRU churn
+# accumulates fragmentation (RSS climbs while used_memory holds steady).
+# Active defrag runs in small increments, freeing fragmented pages back to
+# the allocator. On by default on EVERY tier: the small tiers are where
+# fragmentation hurts most (least RAM to lose) and, with save "" , they never
+# get the incidental re-compaction a reload-from-RDB restart used to give.
+# What is tier-dependent is the budget, not the switch: cycle-max caps the
+# share of the main thread the defrag pass may take, so a 1-vCPU machine
+# converges more slowly instead of stalling.
+activedefrag ${ACTIVEDEFRAG}
+active-defrag-cycle-max ${ACTIVEDEFRAG_CYCLE_MAX}
+
+# Sane logging — to stdout so Fly log shipping picks it up.
+loglevel notice
+logfile ""
+
+# Slow log — anything >50ms gets recorded. Cheap diagnostics for
+# accidentally-large values pushed by clients.
+slowlog-log-slower-than 50000
+slowlog-max-len 128
+
+# Latency monitor — same purpose, tracks event-loop spikes.
+latency-monitor-threshold 100
+
+# I/O threads — rendered per tier from the machine's vCPU count. On a
+# 2-vCPU (or larger) machine the extra thread handles socket read/write
+# and the main thread stays free for command processing; that's what
+# justifies shared-cpu-2x. On shared-cpu-1x `io-threads 1` is Valkey's
+# "threading off" value — there is no second core to offload to, so an
+# extra thread would only add contention to a throttled main loop.
+io-threads ${IO_THREADS}
+io-threads-do-reads ${IO_THREADS_DO_READS}
+
+# Client output buffer caps — protect main thread from a single slow
+# subscriber filling memory.
+client-output-buffer-limit normal 0 0 0
+client-output-buffer-limit replica 256mb 64mb 60
+client-output-buffer-limit pubsub 32mb 8mb 60
+
+# Lazy free — don't block the main thread on big DEL/UNLINK.
+lazyfree-lazy-eviction yes
+lazyfree-lazy-expire yes
+lazyfree-lazy-server-del yes
+replica-lazy-flush yes
+
+# Multi-tenant cache safety via ACL — see /data/users.acl. `default`
+# is disabled; each consumer gets a scoped user with -@dangerous so
+# FLUSHALL/FLUSHDB/KEYS/DEBUG are gated behind the `admin` user
+# (operator break-glass only, never embedded in consuming apps).
+aclfile /data/users.acl

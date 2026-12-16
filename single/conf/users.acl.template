@@ -1,0 +1,13 @@
+# Rendered at container start by entrypoint.sh via envsubst.
+# Same shape as ha/conf/users.acl.template; see that file or the README
+# ("Access model") for the full design rationale.
+#
+#   default user      — disabled
+#   admin             — full access (operator break-glass)
+#   <consumer-name>   — per consuming service, scoped to ~<name>:* + &<name>:*
+
+user default off
+
+user admin on ~* &* +@all >${VALKEY_ADMIN_PASSWORD}
+
+${CONSUMER_ACL_BLOCK}

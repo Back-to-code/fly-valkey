@@ -1,0 +1,27 @@
+# Sentinel ACL — rendered at container start by entrypoint.sh via envsubst,
+# then stripped to parser-clean form (no #/blank lines) into
+# /data/sentinel-users.acl. Loaded via `aclfile` in sentinel.conf.
+#
+# WHY: `requirepass` alone gates command ACCESS but not which commands an
+# authenticated client may run.
+# Every consumer holds the sentinel password (to discover the primary), so any
+# consumer — or anyone who can read a consuming app's secrets — could issue
+# `SENTINEL FAILOVER` / `SENTINEL RESET` and disrupt the shared cluster.
+#
+# Two-user model:
+#   default        — what consumers authenticate as (plain `AUTH <pw>` maps to
+#                    the default user). Discovery ONLY: find the primary, list
+#                    masters/replicas/sentinels, subscribe to failover events.
+#                    CANNOT failover/reset/set/remove/monitor. Password is
+#                    SENTINEL_PASSWORD — unchanged, so consumers need no edits.
+#   sentinel-admin — full sentinel access. Used by the inter-sentinel bus
+#                    (sentinel sentinel-user), the entrypoint drain handler's
+#                    SENTINEL FAILOVER, and operator break-glass. Password is
+#                    VALKEY_ADMIN_PASSWORD.
+#
+# NOTE: subcommand tokens (sentinel|get-master-addr-by-name, …) and `aclfile`
+# support on Sentinel are Valkey-8 features that MUST be validated on a staging
+# cluster (see failover-test.sh Test 4). The entrypoint also fails closed if
+# sentinel ends up accepting unauthenticated commands.
+user default on >${SENTINEL_PASSWORD} allchannels -@all +auth +hello +ping +command +role +client|id +client|info +client|getname +client|setname +subscribe +psubscribe +sentinel|get-master-addr-by-name +sentinel|master +sentinel|masters +sentinel|replicas +sentinel|slaves +sentinel|sentinels +sentinel|is-master-down-by-addr +sentinel|myid
+user sentinel-admin on >${VALKEY_ADMIN_PASSWORD} allchannels +@all

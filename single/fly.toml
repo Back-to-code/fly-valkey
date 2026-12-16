@@ -1,0 +1,89 @@
+# fly-valkey-single: one Valkey machine on Fly.io.
+# Replace the app name and region, pick a tier from the README sizing table,
+# and set the [env] and [[vm]] values for that tier.
+
+app = 'my-valkey'
+primary_region = 'ams'
+
+# Non-secret configuration. Passwords go in Fly secrets, never here:
+# VALKEY_ADMIN_PASSWORD and one SVC_<CONSUMER>_PASSWORD per consumer.
+[env]
+  # Comma-separated consumer names. Each becomes an ACL user scoped to the
+  # <name>:* keyspace and needs a SVC_<NAME>_PASSWORD secret (upper case,
+  # dashes become underscores).
+  CONSUMERS        = 'app'
+  # About 75% of the VM's memory. See the sizing table in the README.
+  MAXMEMORY        = '768mb'
+  # allkeys-lru for caches; noeviction when keys must never be evicted
+  # (queues), so writes fail at maxmemory instead.
+  MAXMEMORY_POLICY = 'allkeys-lru'
+  # none: no snapshots, a restart is a cold start. rdb: periodic snapshots;
+  # only use it on a tier with 2+ vCPUs (the fork stalls a 1-vCPU machine).
+  SAVE_POLICY            = 'none'
+  # io-threads = the tier's vCPU count; 1 turns threading off.
+  IO_THREADS             = '1'
+  ACTIVEDEFRAG           = 'yes'
+  # 10 on 1-vCPU tiers, 25 from 2 vCPUs up.
+  ACTIVEDEFRAG_CYCLE_MAX = '10'
+  # Optional per-consumer extra grant. Only +flushdb is allowed, and FLUSHDB
+  # wipes the whole db for every consumer, so grant it only to the sole
+  # consumer of a pure cache. See the README.
+  # SVC_APP_GRANTS = '+flushdb'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[deploy]
+  strategy = 'immediate'
+
+# Volume holds the ACL file and, with SAVE_POLICY=rdb, the snapshot.
+# AZ-pinned by design: a single node has no failover across AZs anyway.
+[[mounts]]
+  source = 'valkey_data'
+  destination = '/data'
+  # Auto-extend at 80% used. The limit (~4x maxmemory) stops a runaway bug
+  # from growing the volume into a surprise bill.
+  auto_extend_size_threshold = 80
+  auto_extend_size_increment = "1GB"
+  auto_extend_size_limit     = "4GB"
+
+# Consumer front door: <app>.flycast:6379 (private IPv6 only; deploy with
+# --no-public-ips after allocating the flycast address). Fly proxy forwards
+# raw TCP straight to Valkey; <app>.internal:6379 stays open on 6PN. No
+# handlers: Valkey speaks RESP, not TLS/HTTP.
+# auto_stop_machines = false: Fly autostops machines behind a proxy service,
+# and a stopped cache is an outage.
+# The concurrency limits replace Fly's default hard_limit of 25 connections,
+# which long-lived queue workers and pools would exhaust.
+[[services]]
+  protocol           = "tcp"
+  internal_port      = 6379
+  auto_stop_machines = false
+
+  [[services.ports]]
+    port = 6379
+
+  [services.concurrency]
+    type       = "connections"
+    soft_limit = 1000
+    hard_limit = 1000
+
+  [[services.tcp_checks]]
+    interval     = "15s"
+    timeout      = "2s"
+    grace_period = "10s"
+
+# TCP-only: does not catch a stuck-but-port-open Valkey. /health.sh ships in
+# the image for a deeper manual check (fly ssh console -C /health.sh).
+[checks]
+  [checks.valkey_tcp]
+    type = "tcp"
+    port = 6379
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "10s"
+
+[[vm]]
+  cpu_kind = 'shared'
+  cpus = 1
+  memory_mb = 1024

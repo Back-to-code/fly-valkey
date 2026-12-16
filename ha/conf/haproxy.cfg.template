@@ -1,0 +1,69 @@
+# fly-valkey-ha haproxy.cfg — rendered at container start by entrypoint.sh.
+# envsubst substitutes only FLY_APP_NAME. The admin password stays an env
+# reference that HAProxy expands from its own environment at parse time, so it
+# is in no file, argv or log.
+#
+# Consumer front door: Fly proxy delivers <app>.flycast:6379 to :6380 on any
+# machine; HAProxy forwards raw TCP to the node that passes the primary check.
+
+global
+    # No log target: a logged check would carry the AUTH line.
+    maxconn 1000
+
+defaults
+    mode tcp
+    timeout connect 2s
+    # Blocking pops (Horizon's BLPOP) and pub/sub sit idle for minutes; these
+    # must outlast any block timeout a consumer sets.
+    timeout client 1h
+    timeout server 1h
+    option clitcpka
+    option srvtcpka
+    # Kernel default idle is 7200s, so without these no probe precedes the 1h
+    # timeouts and an idle session through a dead path is never detected.
+    clitcpka-idle 60s
+    clitcpka-intvl 10s
+    clitcpka-cnt 3
+    srvtcpka-idle 60s
+    srvtcpka-intvl 10s
+    srvtcpka-cnt 3
+
+# Backend membership follows Fly DNS at runtime: a replaced machine comes back
+# with a new 6PN IP, and a list fixed at boot would go stale.
+resolvers fly6pn
+    parse-resolv-conf
+    resolve_retries 3
+    timeout retry 1s
+    hold valid 10s
+
+frontend valkey
+    # Dual-stack: Fly proxy reaches internal_port over the machine's private
+    # IPv4, 6PN peers over IPv6.
+    bind :::6380 v4v6
+    default_backend primary
+
+backend primary
+    timeout check 2s
+    # Primary rule: role:master AND a replica that is state=online and acked
+    # within 2s (replicas ACK every second). A partitioned old primary gets no
+    # FIN, so connected_slaves alone would stay >=1 for repl-timeout (60s);
+    # the lag bound drops it after about 2s plus fall 2 checks. [[:print:][:space:]]*
+    # spans the INFO newlines in any regex engine. No # in the pattern: an
+    # unquoted # starts a comment and would truncate the argument.
+    option tcp-check
+    tcp-check connect
+    tcp-check send "AUTH admin ${VALKEY_ADMIN_PASSWORD}\r\n"
+    tcp-check expect string +OK
+    # QUIT rides the same send so a replica's non-matching reply ends in a
+    # server close and fails at once, not at timeout check.
+    tcp-check send "INFO replication\r\nQUIT\r\n"
+    tcp-check expect rstring role:master[[:space:]]+connected_slaves:[1-9][[:print:][:space:]]*state=online,offset=[0-9]+,lag=[0-2][^0-9]
+    # init-state down: a (re-)resolved slot gets no traffic until it has passed
+    # one check (needs HAProxy >= 3.1; the Dockerfile pins the package).
+    # shutdown-sessions: when the primary is marked down, its forwarded
+    # sessions close, so long-lived workers reconnect to the new primary
+    # instead of writing into a demoted replica.
+    default-server check inter 1s fall 2 rise 1 on-marked-down shutdown-sessions resolvers fly6pn resolve-prefer ipv6 init-addr none init-state down
+    # 3 nodes plus headroom for a replacement to appear before the departed
+    # machine's record expires.
+    server-template node 5 ${FLY_APP_NAME}.internal:6379

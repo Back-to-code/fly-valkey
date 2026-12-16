@@ -1,0 +1,95 @@
+# fly-valkey-ha: three Valkey machines with Sentinel and an HAProxy front door.
+# Replace the app name and region (pick one with 3 AZs), choose a tier from
+# the README sizing table, and set the [env] and [[vm]] values for it.
+
+app = 'my-valkey-ha'
+primary_region = 'ams'
+
+# kill_timeout gives the drain handler room to issue SENTINEL FAILOVER and
+# poll for a new primary before Fly sends SIGKILL. The 5s default is too tight.
+kill_timeout = 15
+
+# Non-secret configuration. Passwords go in Fly secrets, never here:
+# VALKEY_ADMIN_PASSWORD, SENTINEL_PASSWORD and one SVC_<CONSUMER>_PASSWORD
+# per consumer.
+[env]
+  # Comma-separated consumer names. Each becomes an ACL user scoped to the
+  # <name>:* keyspace and needs a SVC_<NAME>_PASSWORD secret (upper case,
+  # dashes become underscores).
+  CONSUMERS        = 'app'
+  # About 75% of the VM's memory. See the sizing table in the README.
+  MAXMEMORY        = '768mb'
+  # noeviction for sessions and queues; allkeys-lru for pure caches.
+  MAXMEMORY_POLICY = 'noeviction'
+  # Optional per-consumer extra grant. Only +flushdb is allowed, and FLUSHDB
+  # wipes the whole db for every consumer. See the README.
+  # SVC_APP_GRANTS = '+flushdb'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[deploy]
+  strategy = 'rolling'
+  # Never roll through more than one machine at a time; without this, a bad
+  # image can chew through the cluster before health checks fail.
+  max_unavailable = 1
+
+[[mounts]]
+  source = 'valkey_data'
+  destination = '/data'
+  # Auto-extend at 80% used. The limit (~4x maxmemory) stops a runaway bug
+  # from growing the volume into a surprise bill.
+  auto_extend_size_threshold = 80
+  auto_extend_size_increment = "1GB"
+  auto_extend_size_limit     = "4GB"
+
+# Consumer front door: <app>.flycast:6379 (private IPv6 only; deploy with
+# --no-public-ips after allocating the flycast address). Fly proxy hands each
+# connection to HAProxy on 6380 on any machine, which forwards raw TCP to the
+# current primary (conf/haproxy.cfg.template). HAProxy cannot take 6379:
+# Valkey owns it, and <app>.internal:6379 and Sentinel on 26379 stay open on
+# 6PN for operators. No handlers: Valkey speaks RESP, not TLS/HTTP.
+# auto_stop_machines = false: Fly autostops machines behind a proxy service,
+# and the Sentinel quorum must never sleep.
+# The concurrency limits replace Fly's default hard_limit of 25 connections
+# per machine, which long-lived queue workers and pools would exhaust.
+[[services]]
+  protocol           = "tcp"
+  internal_port      = 6380
+  auto_stop_machines = false
+
+  [[services.ports]]
+    port = 6379
+
+  [services.concurrency]
+    type       = "connections"
+    soft_limit = 1000
+    hard_limit = 1000
+
+  # Fly proxy skips a machine whose HAProxy listener is dead.
+  [[services.tcp_checks]]
+    interval     = "15s"
+    timeout      = "5s"
+    grace_period = "30s"
+
+# TCP-only: Sentinel handles primary failure in the critical path. /health.sh
+# ships in the image for a manual role and replication check.
+[checks]
+  [checks.valkey_tcp]
+    type = "tcp"
+    port = 6379
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "30s"
+
+  [checks.sentinel_tcp]
+    type = "tcp"
+    port = 26379
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  cpu_kind = 'shared'
+  cpus = 1
+  memory_mb = 1024

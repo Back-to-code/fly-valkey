@@ -1,0 +1,52 @@
+# fly-valkey-ha valkey.conf — rendered at container start by entrypoint.sh
+# via envsubst. ${VAR} placeholders are populated from the environment.
+
+# Dual-stack listener. Fly 6PN is IPv6-only, so binding 0.0.0.0
+# (IPv4) alone makes the server unreachable from sibling apps:
+# they resolve <app>.internal → fdaa::... AAAA → IPv6:6379 →
+# connection refused. `::` covers all IPv6 interfaces.
+bind 0.0.0.0 ::
+port 6379
+protected-mode no
+
+# Memory + eviction
+# Both come from fly.toml [env]:
+#   MAXMEMORY        → ~75% of VM RAM (see the README sizing table)
+#   MAXMEMORY_POLICY → noeviction (default; sessions/queues)
+#                      or allkeys-lru (cache-only consumers)
+maxmemory ${MAXMEMORY}
+maxmemory-policy ${MAXMEMORY_POLICY}
+
+# Persistence — RDB only (no AOF).
+# Cadence bounds worst-case data loss for "volume survives, machines die":
+#   every 10min if ≥1 change       (catches idle traffic — Aiven pattern)
+#   every 5min  if ≥10 changes     (normal load)
+#   every 1min  if ≥10000 changes  (high load)
+save 600 1
+save 300 10
+save 60 10000
+dir /data
+appendonly no
+
+# Replication tuning — defaults are too conservative for our sizing.
+# 64mb backlog ≈ 1.5% of RAM; avoids full resync on brief network blips.
+repl-backlog-size 64mb
+repl-diskless-sync yes
+repl-diskless-sync-delay 0
+# Larger output buffer prevents primary disconnecting a slow replica mid-sync.
+client-output-buffer-limit replica 512mb 128mb 60
+
+# Auth — ACL file rendered to /data by entrypoint.sh.
+# `default` user is disabled in users.acl. `admin` covers replication +
+# sentinel + ops. Per-consumer users are scoped to ~<name>:* keyspaces.
+aclfile /data/users.acl
+
+# Replication credentials. Replicas need admin to issue REPLICAOF / PSYNC
+# (both in @dangerous, denied to consumer users).
+masteruser admin
+masterauth ${VALKEY_ADMIN_PASSWORD}
+
+# replicaof line is conditionally rendered by entrypoint.sh:
+#   - primary: empty
+#   - replica: `replicaof <PRIMARY_ADDR> 6379`
+${REPLICAOF_DIRECTIVE}
