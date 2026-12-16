@@ -335,22 +335,53 @@ test_rolling_deploy() {
     rm -f "$probe_log"
 }
 
-# ─── Test 4: consumer credential cannot force failover ───
-# The shared sentinel password authenticates the restricted `default` user
-# (discovery only). It must NOT be able to trigger SENTINEL FAILOVER — that
-# lives behind sentinel-admin. This is the gate for the sentinel-ACL change:
-# if it fails, the aclfile didn't take effect on this Valkey build.
-test_consumer_cannot_failover() {
+# ─── Test 4: consumer credential is discovery-only ───────────
+# The shared sentinel password authenticates the restricted `default` user.
+# It must answer discovery and be refused every control subcommand (those live
+# behind sentinel-admin). This is the gate for the sentinel ACL: if it fails,
+# the aclfile didn't take effect on this Valkey build.
+#
+# The denied probes are chosen to be harmless if the ACL were missing: a
+# nonexistent master name, a pattern that matches nothing, the value already
+# set, epoch 0. A denial must be NOPERM; any other error means the command ran.
+sentinel_as_consumer() {
+    fly ssh console -a "$APP" -C "valkey-cli -p 26379 -a $SENTINEL_PW $*" 2>&1 | tr -d '\r'
+}
+
+test_consumer_sentinel_acl() {
     echo
-    echo "=== Test 4: consumer credential denied SENTINEL FAILOVER ==="
-    local out
-    out=$(fly ssh console -a "$APP" -C \
-        "valkey-cli -p 26379 -a $SENTINEL_PW sentinel failover mymaster" 2>&1 | tr -d '\r')
-    if echo "$out" | grep -qiE 'NOPERM|no permissions|WRONGPASS|unknown command'; then
-        echo "✓ consumer credential correctly denied: $out"
-    else
-        echo "✗ SECURITY: consumer credential was NOT denied SENTINEL FAILOVER"
+    echo "=== Test 4: consumer Sentinel credential is discovery-only ==="
+    local out cmd fail=0
+
+    out=$(sentinel_as_consumer sentinel get-master-addr-by-name mymaster)
+    if ! grep -qE '^([0-9a-fA-F:]+|[^ ]+\.vm\.[^ ]+)$' <<<"$out"; then
+        echo "✗ consumer credential cannot run discovery (wrong SENTINEL_PASSWORD?)"
         echo "  Got: '$out'"
+        return 1
+    fi
+    echo "✓ discovery allowed"
+
+    for cmd in \
+        "sentinel failover ft-nonexistent" \
+        "sentinel is-master-down-by-addr 127.0.0.1 6379 0 ft-probe-runid" \
+        "sentinel reset ft-nonexistent-*" \
+        "sentinel set mymaster down-after-milliseconds 5000" \
+        "sentinel remove ft-nonexistent" \
+        "sentinel monitor ft-nonexistent 127.0.0.1 0 2" \
+        "sentinel config get resolve-hostnames" \
+        "sentinel flushconfig" \
+        "sentinel debug"; do
+        out=$(sentinel_as_consumer "$cmd")
+        if grep -qiE 'NOPERM|no permissions' <<<"$out"; then
+            echo "✓ denied: $cmd"
+        else
+            echo "✗ SECURITY: consumer credential was NOT denied: $cmd"
+            echo "  Got: '$out'"
+            fail=1
+        fi
+    done
+
+    if [ "$fail" -ne 0 ]; then
         echo "  The restricted default-user ACL is not in effect (sentinel aclfile"
         echo "  unsupported on this build, or misconfigured). DO NOT promote to prod."
         return 1
@@ -578,7 +609,7 @@ test_partition_failover() {
 # ─── Runner ──────────────────────────────────────────────────
 # Test 4 first — it's an auth assertion (non-destructive when the ACL is
 # correct) and gates the rest: no point soak-testing a misconfigured ACL.
-test_consumer_cannot_failover
+test_consumer_sentinel_acl
 test_uncontrolled_failover
 test_controlled_drain
 test_rolling_deploy
