@@ -27,24 +27,56 @@ set -euo pipefail
 
 log() { echo "[entrypoint] $*"; }
 
+# Every password lands in an ACL line as one `>password` token. Whitespace
+# would split it into extra ACL rules, so passwords are held to a
+# base64/URL-safe alphabet.
+password_ok() { [[ "$1" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; }
+
 # ─── ACL users.acl render ────────────────────────────────────
 # Dual-password support: if SVC_<UPPER>_PASSWORD_OLD is set (by
 # the rotation step in the README), the user gets BOTH passwords. Both
 # are valid until the _OLD secret is unset and the app redeployed.
 render_acl() {
-    local block="" name upper_name pw_var pw_old_var pw pw_old pw_clause grants_var grants extra_grants g
+    local block="" count=0 seen=" " v name upper_name pw_var pw_old_var pw pw_old pw_clause grants_var grants extra_grants g
+    for v in VALKEY_ADMIN_PASSWORD; do
+        password_ok "${!v}" || { log "✗ $v contains characters outside [A-Za-z0-9._~+/=-] — refusing to start"; exit 1; }
+    done
     if [ -n "$CONSUMERS" ]; then
         IFS=',' read -ra _consumers <<< "$CONSUMERS"
         for name in "${_consumers[@]}"; do
-            name="$(echo "$name" | tr -d '[:space:]')"
+            # Trim the ends only, so `api, account` works but `my app` fails
+            # the name check below instead of turning into `myapp`.
+            name="${name#"${name%%[![:space:]]*}"}"
+            name="${name%"${name##*[![:space:]]}"}"
             [ -z "$name" ] && continue
+            # The name is the ACL user, its key and channel prefix, and part of
+            # its secret's env var name. Anything outside this shape could widen
+            # the prefix (`a*` covers `apple:`), take over a built-in user, or
+            # break the ACL line.
+            if ! [[ "$name" =~ ^[a-z][a-z0-9_-]{0,62}$ ]]; then
+                log "✗ invalid consumer name '$name' (want a lowercase letter, then up to 62 of [a-z0-9_-]) — refusing to start"
+                exit 1
+            fi
+            case "$name" in
+                admin|default) log "✗ consumer name '$name' is reserved — refusing to start"; exit 1 ;;
+            esac
             upper_name="$(echo "$name" | tr '[:lower:]-' '[:upper:]_')"
+            # my-app and my_app would both read SVC_MY_APP_PASSWORD.
+            if [[ "$seen" == *" $upper_name "* ]]; then
+                log "✗ consumer '$name' repeats or collides with an earlier consumer on SVC_${upper_name}_* — refusing to start"
+                exit 1
+            fi
+            seen+="$upper_name "
             pw_var="SVC_${upper_name}_PASSWORD"
             pw_old_var="SVC_${upper_name}_PASSWORD_OLD"
             pw="${!pw_var:-}"
             pw_old="${!pw_old_var:-}"
             if [ -z "$pw" ]; then
                 log "✗ missing $pw_var env for consumer '$name' — refusing to start"
+                exit 1
+            fi
+            if ! password_ok "$pw" || { [ -n "$pw_old" ] && ! password_ok "$pw_old"; }; then
+                log "✗ $pw_var or its _OLD contains characters outside [A-Za-z0-9._~+/=-] — refusing to start"
                 exit 1
             fi
             pw_clause=">${pw}"
@@ -64,11 +96,10 @@ render_acl() {
             if [ -n "$grants" ]; then
                 for g in $grants; do
                     case "$g" in
-                        +flushdb) ;;
+                        +flushdb) extra_grants+=" $g" ;;
                         *) log "✗ disallowed grant '$g' in $grants_var for consumer '$name' — refusing to start"; exit 1 ;;
                     esac
                 done
-                extra_grants=" $grants"
             fi
             # ACL shape:
             #   +@all -@dangerous       all data ops on own keyspace, deny @dangerous
@@ -82,6 +113,7 @@ render_acl() {
             #                           +client|list (would leak other consumers'
             #                           connections) or +client|kill
             block+="user ${name} on ~${name}:* &${name}:* +@all -@dangerous +wait +@scripting +info +cluster|info +client|id +client|info +client|getname +client|setname${extra_grants} ${pw_clause}"$'\n'
+            count=$((count + 1))
         done
     fi
     export CONSUMER_ACL_BLOCK="$block"
@@ -93,7 +125,7 @@ render_acl() {
         | grep -vE '^[[:space:]]*(#|$)' \
         > /data/users.acl
     chmod 600 /data/users.acl
-    log "rendered /data/users.acl ($(echo "$CONSUMERS" | awk -F, '{print NF}') consumers)"
+    log "rendered /data/users.acl ($count consumers)"
 }
 
 # ─── valkey.conf render ──────────────────────────────────────
