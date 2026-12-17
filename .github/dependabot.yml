@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - /single
+      - /ha
+    schedule:
+      interval: weekly
+    # A Valkey major changes defaults and commands, so it stays a deliberate upgrade.
+    ignore:
+      - dependency-name: valkey/valkey
+        update-types: [version-update:semver-major]
+    # One PR bumps both Dockerfiles, so the shapes never run different Valkey versions.
+    groups:
+      valkey:
+        patterns: [valkey/valkey]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
