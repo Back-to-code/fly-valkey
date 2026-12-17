@@ -20,3 +20,20 @@ jobs:
         run: for f in single/*.sh ha/*.sh; do bash -n "$f"; done
       - name: ShellCheck
         run: shellcheck -S error single/*.sh ha/*.sh
+
+  # The one check the branch ruleset requires; it binds by name, so new jobs
+  # only need adding to `needs`.
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [shell]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::CI Gate: a required job ended '$r'"; exit 1; }
+          done
