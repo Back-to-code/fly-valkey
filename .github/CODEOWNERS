@@ -1,4 +1,4 @@
-# Sole code owner. Load-bearing for the "Codeowner gate" status (codeowner-gate.yml):
-# an author listed here passes the gate on their own PRs, everyone else needs this
-# owner's approval. Adding a handle here exempts that person's PRs from review.
+# Sole code owner. The main ruleset requires a code owner's review, so every
+# PR by someone else needs this owner's approval; the owner merges their own
+# PRs with the admin bypass.
 * @dmooibroek
