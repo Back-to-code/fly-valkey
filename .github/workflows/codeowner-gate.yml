@@ -1,0 +1,35 @@
+name: Codeowner Gate
+
+# Reports on PR open/push and on review submission, so the required
+# "Codeowner gate" status flips green the moment a code owner approves.
+#
+# pull_request_target (not pull_request): the gate runs the base branch's
+# trusted workflow and action with a writable token, so a PR can't edit them
+# to forge a pass. The action reads CODEOWNERS through the API from the base
+# ref and never checks out PR code, which keeps this safe on a public repo.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  codeowner-gate:
+    # Distinct from the "Codeowner gate" commit status the ruleset requires:
+    # that status is the gate, this job only evaluates it.
+    name: Evaluate codeowner gate
+    # COMMENTED reviews can't change the verdict, so skip them. Concurrency is
+    # keyed per event so a review run can't cancel the push run.
+    if: github.event_name == 'pull_request_target' || github.event.review.state != 'commented'
+    concurrency:
+      group: codeowner-gate-${{ github.event.pull_request.number }}-${{ github.event_name }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: Back-to-code/actions/codeowner-gate@1effc293829dc1bc2bacb87aba786eb2d0e64a51 # v3.0.1
