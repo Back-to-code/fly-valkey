@@ -92,6 +92,21 @@ On a cold start, each machine asks its peers' Sentinels for the current primary.
 
 Check every node with `fly ssh console -a "$APP" --machine <id> -C /health.sh`.
 
+## Prebuilt images
+
+Every release tag publishes both shapes to the GitHub Container Registry, as `ghcr.io/back-to-code/fly-valkey-single` and `ghcr.io/back-to-code/fly-valkey-ha`, tagged with the version (`0.2.0`) and its minor line (`0.2`). To deploy one instead of building from this checkout, replace the `[build]` section of `fly.toml` with the image, pinned by digest:
+
+```toml
+[build]
+  image = 'ghcr.io/back-to-code/fly-valkey-ha@sha256:<digest>'
+```
+
+The release run lists each digest in its summary. Each image carries a signed build-provenance attestation; check it before you pin a digest:
+
+```bash
+gh attestation verify oci://ghcr.io/back-to-code/fly-valkey-ha@sha256:<digest> --owner Back-to-code
+```
+
 ## Connecting an app
 
 Set these on the consuming app:
