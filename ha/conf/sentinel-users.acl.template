@@ -23,5 +23,10 @@
 # support on Sentinel are Valkey-8 features that MUST be validated on a staging
 # cluster (see failover-test.sh Test 4). The entrypoint also fails closed if
 # sentinel ends up accepting unauthenticated commands.
-user default on >${SENTINEL_PASSWORD} allchannels -@all +auth +hello +ping +command +role +client|id +client|info +client|getname +client|setname +subscribe +psubscribe +sentinel|get-master-addr-by-name +sentinel|master +sentinel|masters +sentinel|replicas +sentinel|slaves +sentinel|sentinels +sentinel|is-master-down-by-addr +sentinel|myid
+#
+# Deliberately NOT granted to default: sentinel|is-master-down-by-addr. It is
+# the inter-Sentinel leader-vote RPC: a call with a runid casts a vote and
+# starts the 2x failover-timeout backoff, so a consumer repeating it could
+# block automatic failover. Peers already talk as sentinel-admin.
+user default on >${SENTINEL_PASSWORD} allchannels -@all +auth +hello +ping +command +role +client|id +client|info +client|getname +client|setname +subscribe +psubscribe +sentinel|get-master-addr-by-name +sentinel|master +sentinel|masters +sentinel|replicas +sentinel|slaves +sentinel|sentinels +sentinel|myid
 user sentinel-admin on >${VALKEY_ADMIN_PASSWORD} allchannels +@all

@@ -376,18 +376,26 @@ trap drain SIGINT SIGTERM
 # built-in `default` user (nopass, +@all) — wide open. Poll until sentinel
 # answers, then require that an UNAUTHENTICATED command is rejected. A PONG
 # with no auth means the ACL didn't load → refuse to run (crash-loop is loud
-# and safe; it surfaces on staging before this reaches prod).
-for _ in $(seq 1 20); do
+# and safe; it surfaces on staging before this reaches prod). A sentinel that
+# never answers within 20s is unproven, not safe: refuse to run then too.
+auth_enforced=0
+for _ in $(seq 1 40); do
     resp=$(valkey-cli -p "$SENTINEL_PORT" ping 2>&1 || true)
     case "$resp" in
         *NOAUTH*|*WRONGPASS*|*"no authentication"*)
-            log "sentinel auth enforced (unauthenticated ping rejected)"; break ;;
+            log "sentinel auth enforced (unauthenticated ping rejected)"
+            auth_enforced=1
+            break ;;
         PONG)
             log "✗ FATAL: sentinel accepted an unauthenticated PING — ACL not enforced; refusing to run"
             exit 1 ;;
         *)  sleep 0.5 ;;  # not listening yet / connection refused
     esac
 done
+if [ "$auth_enforced" -ne 1 ]; then
+    log "✗ FATAL: sentinel never answered the auth probe (last reply: ${resp:-none}); refusing to run"
+    exit 1
+fi
 
 # Wait for ANY managed process to exit. Bare `wait` (no args) blocks until
 # ALL children exit, which would leave a half-dead container alive (e.g. server

@@ -128,7 +128,7 @@ fly ssh console -a <consuming-app> -C \
 
 `-@dangerous` keeps `FLUSHALL`, `FLUSHDB`, `KEYS`, `CONFIG` and `DEBUG` away from consumers. Consumers don't get `CLIENT LIST` either, because it would show other consumers' connections. Never put the admin password in a consuming app.
 
-On HA, the Sentinel port has its own ACL. Consumers authenticate as Sentinel's `default` user with `SENTINEL_PASSWORD`, which allows discovery only. `SENTINEL FAILOVER`, `RESET` and `MONITOR` sit behind `sentinel-admin`. The entrypoint refuses to start if Sentinel accepts an unauthenticated command.
+On HA, the Sentinel port has its own ACL. Consumers authenticate as Sentinel's `default` user with `SENTINEL_PASSWORD`, which allows discovery only. Every control subcommand, including `FAILOVER`, `RESET`, `MONITOR` and the inter-Sentinel vote `IS-MASTER-DOWN-BY-ADDR`, sits behind `sentinel-admin`. The entrypoint refuses to start if Sentinel accepts an unauthenticated command or never answers the auth probe.
 
 The ACL file is re-rendered from `CONSUMERS` and the secrets on every boot. A user added live with `ACL SETUSER` disappears at the next restart. `fly.toml` is the source of truth.
 
@@ -171,7 +171,7 @@ The admin and Sentinel passwords double as replication and quorum credentials on
 1. SIGKILL the primary.
 2. Drain the primary gracefully.
 3. Soak a rolling deploy.
-4. Check that a consumer credential cannot force a failover.
+4. Check that the consumer Sentinel credential can discover the primary but run no control command (failover, vote, reset, set, remove, monitor, config).
 5. Keep a flycast connection idle for 10 minutes.
 6. Hold a `BLPOP` for 5 minutes.
 7. Partition the primary from its peers while it stays up.
