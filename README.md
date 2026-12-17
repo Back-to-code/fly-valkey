@@ -142,6 +142,8 @@ Some clients need `FLUSHDB`, for example the WordPress object cache, which flush
 
 **Add a consumer.** Append the name to `CONSUMERS`, run `fly secrets set --stage SVC_<NAME>_PASSWORD=...`, then `fly deploy`. Single restarts in about 10 seconds; HA rolls one machine at a time.
 
+A name starts with a lowercase letter, followed by up to 62 lowercase letters, digits, `-` or `_`. `admin` and `default` are taken. Two names that differ only in `-` versus `_`, such as `my-app` and `my_app`, would share one secret, so the entrypoint refuses the second. Every password, the admin and Sentinel ones included, may contain only `A-Z a-z 0-9 . _ ~ + / = -`; `openssl rand -hex 32` fits. The entrypoint refuses to start on any of these violations and logs which one it hit.
+
 **Remove a consumer.** Drop the name from `CONSUMERS`, deploy, then `fly secrets unset SVC_<NAME>_PASSWORD`. Its keys stay in place but nobody can reach them. To delete them:
 
 ```bash
