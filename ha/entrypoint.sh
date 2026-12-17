@@ -21,6 +21,12 @@ set -euo pipefail
 : "${MAXMEMORY:=768mb}"               # 's' tier default (1GB VM, ~75% utilisation)
 : "${MAXMEMORY_POLICY:=noeviction}"   # session-safe default
 : "${CONSUMERS:=}"                    # comma-separated list of consumer names
+# The ACL render reads CONSUMERS as one line, so names after a line break
+# would be dropped without a word.
+if [[ "$CONSUMERS" == *$'\n'* ]]; then
+    echo "[entrypoint] ✗ CONSUMERS spans more than one line — refusing to start"
+    exit 1
+fi
 
 : "${FLY_PRIVATE_IP:?FLY_PRIVATE_IP env required}"
 

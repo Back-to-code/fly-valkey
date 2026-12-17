@@ -12,9 +12,10 @@ RUN apk add --no-cache bash gettext
 
 COPY entrypoint.sh /entrypoint.sh
 COPY health.sh /health.sh
+COPY purge.sh /purge.sh
 COPY conf/ /conf/
 
-RUN chmod +x /entrypoint.sh /health.sh
+RUN chmod +x /entrypoint.sh /health.sh /purge.sh
 
 EXPOSE 6379
 

@@ -15,6 +15,12 @@ set -euo pipefail
 : "${VALKEY_ADMIN_PASSWORD:?VALKEY_ADMIN_PASSWORD secret required}"
 : "${MAXMEMORY:=768mb}"
 : "${CONSUMERS:=}"
+# The ACL render reads CONSUMERS as one line, so names after a line break
+# would be dropped without a word.
+if [[ "$CONSUMERS" == *$'\n'* ]]; then
+    echo "[entrypoint] ✗ CONSUMERS spans more than one line — refusing to start"
+    exit 1
+fi
 # Tier-derived runtime tuning, set in fly.toml [env]. The defaults
 # are the safe shared-cpu-1x shape: no RDB fork, no io-thread (there is no
 # second core to offload to), and defrag on but with the small cycle budget so
