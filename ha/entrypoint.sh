@@ -85,7 +85,10 @@ render_acl() {
     if [ -n "$CONSUMERS" ]; then
         IFS=',' read -ra _consumers <<< "$CONSUMERS"
         for name in "${_consumers[@]}"; do
-            name="$(echo "$name" | tr -d '[:space:]')"
+            # Trim the ends only, so `api, account` works but `my app` fails
+            # the name check below instead of turning into `myapp`.
+            name="${name#"${name%%[![:space:]]*}"}"
+            name="${name%"${name##*[![:space:]]}"}"
             [ -z "$name" ] && continue
             # The name is the ACL user, its key and channel prefix, and part of
             # its secret's env var name. Anything outside this shape could widen
