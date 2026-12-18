@@ -1,4 +1,4 @@
-FROM valkey/valkey:8.1.7-alpine
+FROM valkey/valkey:8.1.13-alpine
 
 # Note: net.core.somaxconn is governed by the Fly host kernel — Fly Machines
 # run unprivileged containers, /etc/sysctl.conf isn't applied without init.

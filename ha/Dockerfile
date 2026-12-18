@@ -1,4 +1,4 @@
-FROM valkey/valkey:8.1.7-alpine
+FROM valkey/valkey:8.1.13-alpine
 
 # Tools the entrypoint + healthcheck need:
 #   bash       — entrypoint shell
