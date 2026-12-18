@@ -5,7 +5,7 @@ Production Valkey on Fly.io, in two shapes:
 - **`single/`**: one machine. For caches that can rebuild from their source of record, and for queues whose in-flight jobs can be regenerated after a restart.
 - **`ha/`**: three machines across three availability zones, with Sentinel failover and an HAProxy front door. Rolling deploys cause about a second of write blackout. Use it for sessions, queues and locks that must survive a node loss.
 
-Both expose the same single private address, `<app>.flycast:6379`. Both enforce one ACL user per consuming service, scoped to its own key prefix. Several apps can share one instance without being able to read each other's keys.
+Both expose the same single private address, `<app>.flycast:6379`. Both enforce one ACL user per consuming service, scoped to its own key prefix. The apps of one project can share an instance, each reading and writing only its own keys; give every project its own instance (see [Access model](#access-model)).
 
 Everything is plain Fly config and shell. The containers configure themselves from `fly.toml [env]` and Fly secrets at boot, so no tooling beyond `flyctl` is needed.
 
@@ -147,7 +147,7 @@ On HA, the Sentinel port has its own ACL. Consumers authenticate as Sentinel's `
 
 The ACL file is re-rendered from `CONSUMERS` and the secrets on every boot. A user added live with `ACL SETUSER` disappears at the next restart. `fly.toml` is the source of truth.
 
-Flycast and 6PN are reachable from every app in the Fly org, so the per-consumer ACL is the only thing keeping sibling apps out of each other's data.
+Flycast and 6PN are reachable from every app in the Fly org, so the per-consumer ACL is the only thing keeping sibling apps out of each other's data. It stops one app from reading or writing another's keys, but the consumers on an instance still share its memory and connection limits, and one consumer can list the others' key names with `SCAN`. Put one project's apps on an instance, one consumer per app, and never share an instance between projects or clients.
 
 ### Extra grant: `+flushdb`
 
@@ -159,11 +159,13 @@ Some clients need `FLUSHDB`, for example the WordPress object cache, which flush
 
 A name starts with a lowercase letter, followed by up to 62 lowercase letters, digits, `-` or `_`. `admin` and `default` are taken. Two names that differ only in `-` versus `_`, such as `my-app` and `my_app`, would share one secret, so the entrypoint refuses the second. Every password, the admin and Sentinel ones included, may contain only `A-Z a-z 0-9 . _ ~ + / = -`; `openssl rand -hex 32` fits. The entrypoint refuses to start on any of these violations and logs which one it hit.
 
-**Remove a consumer.** Drop the name from `CONSUMERS`, deploy, then `fly secrets unset SVC_<NAME>_PASSWORD`. Its keys stay in place but nobody can reach them. To purge them as admin:
+**Remove a consumer.** Drop the name from `CONSUMERS`, deploy, then `fly secrets unset SVC_<NAME>_PASSWORD`. Its keys stay in place but nobody can reach them. To delete them:
 
 ```bash
-fly ssh console -a <app> -C 'sh -c "REDISCLI_AUTH=\$VALKEY_ADMIN_PASSWORD valkey-cli --user admin --scan --pattern \"<name>:*\" | REDISCLI_AUTH=\$VALKEY_ADMIN_PASSWORD xargs -r valkey-cli --user admin UNLINK"'
+fly ssh console -a <app> -C '/purge.sh <name>'
 ```
+
+The script refuses a name still listed in `CONSUMERS`. It scans and deletes inside Valkey, so a key name is never split by a shell into another consumer's key. On HA it goes through the local HAProxy and always reaches the primary.
 
 **Rotate a consumer password without downtime.**
 
@@ -216,6 +218,7 @@ To restore a single node: `fly volumes snapshots list <vol-id>`, then `fly volum
 - Health checks are TCP only. `/health.sh` does the deeper check but has to be run by hand.
 - No off-site backups.
 - Single has no replicas and no failover.
+- Consumers on one instance share memory and connection limits and can see each other's key names. Isolation between projects comes from separate instances.
 - Pricing figures are approximate and drift with Fly's list prices.
 
 ## License

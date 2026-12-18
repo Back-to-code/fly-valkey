@@ -16,9 +16,10 @@ RUN apk add --no-cache bash bind-tools gettext 'haproxy>=3.1'
 
 COPY entrypoint.sh /entrypoint.sh
 COPY health.sh /health.sh
+COPY purge.sh /purge.sh
 COPY conf/ /conf/
 
-RUN chmod +x /entrypoint.sh /health.sh
+RUN chmod +x /entrypoint.sh /health.sh /purge.sh
 
 EXPOSE 6379 6380 26379
 
