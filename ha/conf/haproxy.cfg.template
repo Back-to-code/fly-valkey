@@ -42,6 +42,15 @@ frontend valkey
     bind :::6380 v4v6
     default_backend primary
 
+# Fly's primary_http check: 200 while this node's HAProxy has a primary to
+# forward to, 503 otherwise.
+frontend health
+    mode http
+    bind :::6381 v4v6
+    timeout client 5s
+    monitor-uri /health
+    monitor fail if { nbsrv(primary) lt 1 }
+
 backend primary
     timeout check 2s
     # Primary rule: role:master AND a replica that is state=online and acked

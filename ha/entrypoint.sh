@@ -188,12 +188,23 @@ list_machines() {
 
 # ─── Role detection ──────────────────────────────────────────
 # 1. Ask any sibling sentinel who the current primary is.
-# 2. If found → boot as replica of discovered primary.
-# 3. If no sentinel quorum responds within ~30s → cold cluster.
+# 2. If that node confirms it is primary → boot as its replica.
+# 3. If no sibling names a live primary within ~30s → cold cluster.
 #    Fall back to lowest-machine-ID-elects-primary.
 # resolve_addr <machine-id> — 6PN IP of a STARTED machine via Fly DNS.
 resolve_addr() {
     dig +short aaaa "${1}.vm.${APP}.internal" | head -1
+}
+
+# A sentinel keeps naming a dead primary until it fails over, and never stops
+# if it never reached that primary (every IP changes when the app moves to
+# another Fly org). Following such an address leaves this node an orphan its
+# own sentinel cannot repair, so the node itself must confirm the role.
+is_primary() {
+    local role
+    role=$(REDISCLI_AUTH="$VALKEY_ADMIN_PASSWORD" timeout 3 valkey-cli \
+        -h "$1" -p 6379 --user admin role 2>/dev/null | head -1) || return 1
+    [ "$role" = "master" ]
 }
 
 discover_primary() {
@@ -204,11 +215,14 @@ discover_primary() {
         [ -z "$addr" ] && continue
         result=$(REDISCLI_AUTH="$SENTINEL_PASSWORD" timeout 3 valkey-cli \
             -h "$addr" -p "$SENTINEL_PORT" \
-            sentinel get-master-addr-by-name mymaster 2>/dev/null) || continue
-        if [ -n "$result" ]; then
-            echo "$result" | head -1
+            sentinel get-master-addr-by-name mymaster 2>/dev/null | head -1) || continue
+        [ -z "$result" ] && continue
+        if is_primary "$result"; then
+            echo "$result"
             return 0
         fi
+        # stderr: stdout is this function's return value.
+        log "ignoring primary $result named by $peer: it does not answer as primary" >&2
     done
     return 1
 }

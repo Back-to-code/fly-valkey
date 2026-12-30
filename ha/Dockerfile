@@ -21,6 +21,6 @@ COPY conf/ /conf/
 
 RUN chmod +x /entrypoint.sh /health.sh /purge.sh
 
-EXPOSE 6379 6380 26379
+EXPOSE 6379 6380 6381 26379
 
 ENTRYPOINT ["/entrypoint.sh"]

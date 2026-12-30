@@ -6,11 +6,10 @@
 # is correctly participating in the cluster (primary OR replica with
 # replication link up); exits 1 otherwise.
 #
-# Not yet wired as a Fly exec check. fly.toml top-level checks cover the TCP
-# listeners only, so this ships in the image and is run manually via
-# `fly ssh console -a <app> -C /health.sh`. TCP checks catch
-# port-down but not a broken-but-listening replica, so run this script
-# during/after deploys.
+# Not wired as a Fly check. The fly.toml checks cover the listeners and whether
+# the cluster has a primary, not a replica that listens with a broken link, so
+# run this during/after deploys via
+# `fly ssh console -a <app> -C /health.sh`.
 
 set -euo pipefail
 

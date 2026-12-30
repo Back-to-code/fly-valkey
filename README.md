@@ -84,11 +84,13 @@ for i in 1 2 3; do
 done
 
 fly ips allocate-v6 --private -a "$APP"
-fly deploy -a "$APP" --no-public-ips
+# --detach: the primary_http check stays red until a second machine joins, so
+# waiting for it here would time out.
+fly deploy -a "$APP" --no-public-ips --detach
 fly scale count 3 -a "$APP" --region "$REGION" --yes
 ```
 
-On a cold start, each machine asks its peers' Sentinels for the current primary. If none answers within about 30 seconds, the machine with the lowest ID elects itself primary and the others join it as replicas.
+On a cold start, each machine asks its peers' Sentinels for the current primary, and follows the answer only if that node confirms it is primary. If none does within about 30 seconds, the machine with the lowest ID elects itself primary and the others join it as replicas.
 
 Check every node with `fly ssh console -a "$APP" --machine <id> -C /health.sh`.
 
@@ -175,6 +177,15 @@ The script refuses a name still listed in `CONSUMERS`. It scans and deletes insi
 
 The admin and Sentinel passwords double as replication and quorum credentials on HA, so they can only be rotated in one step. Expect a short replication and quorum disruption while the rolling deploy runs.
 
+**Move an HA app to another Fly organization.** The move gives every machine a new private IP and restarts them one at a time. Expect downtime, and run it with `--skip-health-checks`: the first machine has no replica yet, so its `primary_http` check cannot pass.
+
+```bash
+fly apps move <app> --org <org> --skip-health-checks
+fly checks list -a <app>
+```
+
+If `primary_http` is still failing after a few minutes, the cluster has no primary. Stop all three machines, then start them together, so that they elect a new one: `fly machine stop <id> <id> <id> -a <app>`, then `fly machine start <id> <id> <id> -a <app>`. The lowest machine ID becomes primary with the data on its own volume, so writes since its last snapshot can be lost.
+
 **Inspect.** `fly ssh console -a <app>`, then `REDISCLI_AUTH=$VALKEY_ADMIN_PASSWORD valkey-cli --user admin` with `INFO memory`, `INFO replication`, `ACL LIST`, `ACL LOG`, `SLOWLOG GET`. The rendered config is in `/etc/valkey.conf` and `/data/users.acl`. On HA, the entrypoint keeps its log for the current and previous boot in `/data/entrypoint.log` and `/data/entrypoint.log.1`. Fly's log shipper drops the last seconds of a stopping machine, so these files are the record of a drain.
 
 ## How HA works
@@ -182,7 +193,7 @@ The admin and Sentinel passwords double as replication and quorum credentials on
 - **Addressing by 6PN IP, not hostname.** Fly DNS drops a stopped machine's records at exactly the moment Sentinel needs to see it as down. With hostnames, failover stalled for more than 30 seconds on resolution retries; with IPs it takes about 8.
 - **Discovery without an API token.** The peer list comes from the `vms.<app>.internal` TXT record. The Machines API would need a token on every machine.
 - **Coordinated drain.** When the primary receives SIGINT or SIGTERM, it stops its own HAProxy, runs `CLIENT PAUSE WRITE`, waits for the replicas with `WAIT`, triggers `SENTINEL FAILOVER`, and only then shuts down. The daemons are started with the stop signals ignored, so Fly's group-wide signal can't kill Valkey before the drain runs. `kill_timeout = 15` gives the drain room to finish.
-- **HAProxy primary check.** A node counts as primary only if it reports `role:master` and has a replica that is online with a lag of at most 2 seconds. A partitioned old primary fails that check within a few seconds rather than after the 60-second replication timeout. `shutdown-sessions` then evicts the clients still connected to it.
+- **HAProxy primary check.** A node counts as primary only if it reports `role:master` and has a replica that is online with a lag of at most 2 seconds. A partitioned old primary fails that check within a few seconds rather than after the 60-second replication timeout. `shutdown-sessions` then evicts the clients still connected to it. The `primary_http` health check fails on every machine when no node passes this rule.
 - **Fail fast.** If any of Valkey, Sentinel or HAProxy exits, the entrypoint exits too, and Fly restarts the machine. A half-alive node never lingers.
 
 `ha/failover-test.sh <staging-app>` runs seven scenarios:
@@ -215,7 +226,7 @@ To restore a single node: `fly volumes snapshots list <vol-id>`, then `fly volum
 
 ## Limits
 
-- Health checks are TCP only. `/health.sh` does the deeper check but has to be run by hand.
+- A failing health check never restarts a machine; Fly only reports it. On HA, `primary_http` also catches a cluster without a primary. Single has a TCP check only. `/health.sh` does the deeper per-node check but has to be run by hand.
 - No off-site backups.
 - Single has no replicas and no failover.
 - Consumers on one instance share memory and connection limits and can see each other's key names. Isolation between projects comes from separate instances.
