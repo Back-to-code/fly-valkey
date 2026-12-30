@@ -72,9 +72,21 @@ kill_timeout = 15
     timeout      = "5s"
     grace_period = "30s"
 
-# TCP-only: Sentinel handles primary failure in the critical path. /health.sh
-# ships in the image for a manual role and replication check.
+# These checks report and gate deploys; Fly never restarts a machine over one.
+# /health.sh ships in the image for a manual role and replication check.
 [checks]
+  # Fails on every machine when the cluster has no usable primary. Keep it out
+  # of [[services]]: a primary counts only once it has a replica, and routing
+  # must not depend on that.
+  [checks.primary_http]
+    type = "http"
+    port = 6381
+    method = "get"
+    path = "/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "30s"
+
   [checks.valkey_tcp]
     type = "tcp"
     port = 6379
