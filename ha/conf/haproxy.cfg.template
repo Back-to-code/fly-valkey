@@ -47,6 +47,8 @@ frontend valkey
 frontend health
     mode http
     bind :::6381 v4v6
+    # Keeps this port from using up the global maxconn that clients share.
+    maxconn 20
     timeout client 5s
     monitor-uri /health
     monitor fail if { nbsrv(primary) lt 1 }
